@@ -253,12 +253,11 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     /// Device pixels per point of this screen (2 on Retina iPads).
     private var nativeScale: CGFloat { view.window?.screen.nativeScale ?? traitCollection.displayScale }
 
-    private func updateDisplayMenu(count: Int, current: Int) {
-        displayButton.isHidden = count < 2
-        displayButton.menu = UIMenu(title: "Show display", children: (0..<count).map { i in
-            UIAction(title: i == 0 ? "Display 1 (main)" : "Display \(i + 1)",
-                     state: i == current ? .on : .off) { [weak self] _ in
-                if i != current { self?.session.send("dp,\(i)") }
+    private func updateDisplayMenu(_ displays: [RemoteDisplay], current: Int) {
+        displayButton.isHidden = displays.count < 2
+        displayButton.menu = UIMenu(title: "Show display", children: displays.map { d in
+            UIAction(title: d.name, state: d.id == current ? .on : .off) { [weak self] _ in
+                if d.id != current { self?.session.send("ds,\(d.id)") }
             }
         })
     }
@@ -311,17 +310,17 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
 
     // MARK: SessionDelegate
 
-    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: Int, display: Int,
+    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: [RemoteDisplay], display: Int,
                       windowScale: Double?, window: UInt64) {
         self.windowScale = windowScale
         windowButton.isHidden = windowScale == nil
         windowButton.tintColor = window != 0 ? .systemBlue : .white
         let switched = window != self.window
-        if switched { zoom = 1; offset = .zero }
+        if switched || display != self.display { zoom = 1; offset = .zero }
         self.window = window
-        updateDisplayMenu(count: window != 0 ? 0 : displays, current: display)
+        updateDisplayMenu(window != 0 ? [] : displays, current: display)
         self.display = display
-        if ownSize[display] == nil { ownSize[display] = "\(width),\(height)" } // first hello: before we resized it
+        if window == 0, ownSize[display] == nil { ownSize[display] = "\(width),\(height)" } // first hello: before we resized it
         W = CGFloat(width); H = CGFloat(height)
         for s in stripes { desk.layer.insertSublayer(s.layer, below: cursorLayer) }
         self.resizeScale = resizeScale

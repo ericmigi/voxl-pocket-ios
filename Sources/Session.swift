@@ -96,6 +96,12 @@ final class Stripe {
 }
 
 /// A window the host can stream on its own (window mode).
+/// A display the host can stream (`displays.available` in the hello).
+struct RemoteDisplay {
+    let id: Int
+    let name: String
+}
+
 struct RemoteWindow {
     let id: UInt64
     let app: String
@@ -104,9 +110,9 @@ struct RemoteWindow {
 }
 
 protocol SessionDelegate: AnyObject {
-    /// `displays`/`display`: how many displays the host can stream and which one this is.
+    /// `displays`/`display`: the displays the host can stream and the id of the one shown.
     /// `windowScale`: set when the host can stream single windows; `window`: the one streamed (0: none).
-    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: Int, display: Int,
+    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: [RemoteDisplay], display: Int,
                       windowScale: Double?, window: UInt64)
     /// The host's windows, answering `wl`.
     func sessionWindows(_ list: [RemoteWindow], current: UInt64)
@@ -122,6 +128,8 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
     weak var delegate: SessionDelegate?
     let host: Host
     private(set) var connected = false
+    /// This connection got its hello (a `close` before it means the host turned us away).
+    private var greeted = false
     private var task: URLSessionWebSocketTask?
     private var stripes: [Stripe] = []
     private var pending: [UInt32: Int] = [:] // frame id -> parts still to arrive
@@ -245,6 +253,7 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
 
     private func dropped(retry: Bool) {
         task = nil
+        greeted = false
         connected = false
         pending.removeAll()
         stripes.forEach { $0.reset() }
@@ -271,15 +280,20 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
               let type = j["t"] as? String else { return }
         switch type {
         case "hello":
+            greeted = true
             let w = j["w"] as? Int ?? 0, h = j["h"] as? Int ?? 0
             let bands = (j["stripes"] as? [[Int]]) ?? [[0, h]]
             stripes.forEach { $0.layer.removeFromSuperlayer() }
             stripes = bands.map { Stripe(y: $0[0], height: $0[1], width: w) }
             pending.removeAll()
             let scale = (j["resize"] as? [String: Any])?["scale"] as? Double
+            let ds = j["displays"] as? [String: Any]
+            let displays = (ds?["available"] as? [[String: Any]] ?? []).compactMap { d in
+                (d["id"] as? Int).map { RemoteDisplay(id: $0, name: d["name"] as? String ?? "Display") }
+            }
             delegate?.sessionState(nil)
             delegate?.sessionHello(width: w, height: h, stripes: stripes, resizeScale: scale,
-                                   displays: j["displays"] as? Int ?? 1, display: j["display"] as? Int ?? 0,
+                                   displays: displays, display: ds?["selected"] as? Int ?? 0,
                                    windowScale: (j["windows"] as? [String: Any])?["scale"] as? Double,
                                    window: (j["window"] as? NSNumber)?.uint64Value ?? 0)
             sendPasteboard() // anything copied on the iPad while disconnected
@@ -300,8 +314,15 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
                 pasteSeen = UIPasteboard.general.changeCount
             }
         case "close":
-            stop()
-            delegate?.sessionState("Closed by host. Tap to reconnect.")
+            // The host switched display: connect again for its new geometry. Before the
+            // hello it's a refusal, so don't keep knocking.
+            if greeted {
+                task?.cancel(with: .goingAway, reason: nil)
+                dropped(retry: true)
+            } else {
+                stop()
+                delegate?.sessionState("Closed by host. Tap to reconnect.")
+            }
         default: break
         }
     }
