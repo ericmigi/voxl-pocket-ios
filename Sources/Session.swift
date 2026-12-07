@@ -95,9 +95,21 @@ final class Stripe {
     }
 }
 
+/// A window the host can stream on its own (window mode).
+struct RemoteWindow {
+    let id: UInt64
+    let app: String
+    let title: String
+    let thumb: UIImage?
+}
+
 protocol SessionDelegate: AnyObject {
     /// `displays`/`display`: how many displays the host can stream and which one this is.
-    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: Int, display: Int)
+    /// `windowScale`: set when the host can stream single windows; `window`: the one streamed (0: none).
+    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: Int, display: Int,
+                      windowScale: Double?, window: UInt64)
+    /// The host's windows, answering `wl`.
+    func sessionWindows(_ list: [RemoteWindow], current: UInt64)
     func sessionCursor(_ image: CGImage?, hotspot: CGPoint)
     func sessionState(_ text: String?)
     /// The host refused the saved password, which is now forgotten.
@@ -267,8 +279,19 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
             let scale = (j["resize"] as? [String: Any])?["scale"] as? Double
             delegate?.sessionState(nil)
             delegate?.sessionHello(width: w, height: h, stripes: stripes, resizeScale: scale,
-                                   displays: j["displays"] as? Int ?? 1, display: j["display"] as? Int ?? 0)
+                                   displays: j["displays"] as? Int ?? 1, display: j["display"] as? Int ?? 0,
+                                   windowScale: (j["windows"] as? [String: Any])?["scale"] as? Double,
+                                   window: (j["window"] as? NSNumber)?.uint64Value ?? 0)
             sendPasteboard() // anything copied on the iPad while disconnected
+        case "windows":
+            let list = (j["list"] as? [[String: Any]] ?? []).compactMap { w -> RemoteWindow? in
+                guard let id = (w["id"] as? NSNumber)?.uint64Value else { return nil }
+                // "data:image/png;base64,..."
+                let thumb = (w["thumb"] as? String)?.split(separator: ",", maxSplits: 1).last
+                    .flatMap { Data(base64Encoded: String($0)) }.flatMap(UIImage.init(data:))
+                return RemoteWindow(id: id, app: w["app"] as? String ?? "", title: w["title"] as? String ?? "", thumb: thumb)
+            }
+            delegate?.sessionWindows(list, current: (j["window"] as? NSNumber)?.uint64Value ?? 0)
         case "ping":
             if let v = j["s"] { send("po,\(v)") }
         case "clip":

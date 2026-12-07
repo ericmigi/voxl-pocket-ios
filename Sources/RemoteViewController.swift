@@ -10,6 +10,10 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     private let modeButton = UIButton(type: .system)
     private let displayButton = UIButton(type: .system)
     private let densityButton = UIButton(type: .system)
+    private let windowButton = UIButton(type: .system)
+    private var windowScale: Double?
+    private var window: UInt64 = 0          // the host window streamed (window mode), 0: the desktop
+    private weak var picker: WindowPicker?
 
     private var W: CGFloat = 0, H: CGFloat = 0
     private var resizeScale: Double?
@@ -83,6 +87,11 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         displayButton.showsMenuAsPrimaryAction = true
         displayButton.isHidden = true
         styleChrome(displayButton)
+        windowButton.setImage(UIImage(systemName: "macwindow.on.rectangle"), for: .normal)
+        windowButton.accessibilityLabel = "Windows"
+        windowButton.addTarget(self, action: #selector(showWindows), for: .touchUpInside)
+        windowButton.isHidden = true
+        styleChrome(windowButton)
         densityButton.setImage(UIImage(systemName: "textformat.size"), for: .normal)
         densityButton.accessibilityLabel = "Text size"
         densityButton.showsMenuAsPrimaryAction = true
@@ -95,7 +104,7 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         expandButton.addTarget(self, action: #selector(toggleChrome), for: .touchUpInside)
         expandButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragChrome)))
         styleChrome(expandButton)
-        [backButton, displayButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
+        [backButton, windowButton, displayButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
         buttons.spacing = 12
         chrome.addArrangedSubview(buttons)
         chrome.addArrangedSubview(expandButton)
@@ -302,19 +311,49 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
 
     // MARK: SessionDelegate
 
-    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: Int, display: Int) {
-        updateDisplayMenu(count: displays, current: display)
+    func sessionHello(width: Int, height: Int, stripes: [Stripe], resizeScale: Double?, displays: Int, display: Int,
+                      windowScale: Double?, window: UInt64) {
+        self.windowScale = windowScale
+        windowButton.isHidden = windowScale == nil
+        windowButton.tintColor = window != 0 ? .systemBlue : .white
+        let switched = window != self.window
+        if switched { zoom = 1; offset = .zero }
+        self.window = window
+        updateDisplayMenu(count: window != 0 ? 0 : displays, current: display)
         self.display = display
         if ownSize[display] == nil { ownSize[display] = "\(width),\(height)" } // first hello: before we resized it
         W = CGFloat(width); H = CGFloat(height)
         for s in stripes { desk.layer.insertSublayer(s.layer, below: cursorLayer) }
         self.resizeScale = resizeScale
-        lastSz = ""
+        // A window that can't take the asked size (an app's minimum) would otherwise be
+        // asked again after every hello.
+        if window == 0 || switched { lastSz = "" }
         lastMove = ""
         cursor = CGPoint(x: min(cursor.x, W - 1), y: min(cursor.y, H - 1))
         layoutDesk()
         placeCursor()
         sendResize()
+    }
+
+    func sessionWindows(_ list: [RemoteWindow], current: UInt64) {
+        picker?.show(list, current: current)
+    }
+
+    // MARK: window mode
+
+    /// Opens the window picker; the list (with thumbnails) arrives as `windows`.
+    @objc private func showWindows() {
+        guard session.send("wl") else { return }
+        let p = WindowPicker { [weak self] id in
+            guard let self else { return }
+            self.lastSz = ""
+            self.session.send("wn,\(id)")
+        }
+        picker = p
+        let nav = UINavigationController(rootViewController: p)
+        nav.modalPresentationStyle = .pageSheet
+        nav.sheetPresentationController?.detents = [.large()]
+        present(nav, animated: true)
     }
 
     func sessionCursor(_ image: CGImage?, hotspot: CGPoint) {
@@ -362,7 +401,7 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     }
 
     private func scheduleResize() {
-        guard resizeScale != nil else { return }
+        guard resizeScale != nil || window != 0 else { return }
         resizeTimer?.invalidate()
         resizeTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.sendResize() }
     }
@@ -370,6 +409,15 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     private func sendResize() {
         // Mac displays only offer landscape modes; a portrait size makes the host pick a tiny one.
         // ponytail: portrait keeps the current desktop letterboxed; add rotated modes if the host learns them.
+        if window != 0, let base = windowScale {
+            // Window mode: the window takes this view's size, at the chosen text size
+            // ("no change" counts as Large), in any orientation.
+            let native = Double(nativeScale)
+            let scale = [base, base, (base + native) / 2, native][min(max(density, 0), 3)]
+            let key = "\(Int((view.bounds.width * scale).rounded())),\(Int((view.bounds.height * scale).rounded()))"
+            if key != lastSz, session.send("sz,\(key)") { lastSz = key }
+            return
+        }
         guard let base = resizeScale else { return }
         if density == 0 {
             // Back to the display's own size, only if we changed it. Done only once sent;
