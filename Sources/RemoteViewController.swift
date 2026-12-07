@@ -88,16 +88,26 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         densityButton.showsMenuAsPrimaryAction = true
         styleChrome(densityButton)
         updateDensityMenu()
-        let stack = UIStackView(arrangedSubviews: [backButton, displayButton, densityButton, kbButton, modeButton])
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let collapseButton = chromeButton("arrow.down.right.and.arrow.up.left", #selector(toggleChrome))
+        collapseButton.accessibilityLabel = "Hide controls"
+        expandButton.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        expandButton.accessibilityLabel = "Show controls"
+        expandButton.addTarget(self, action: #selector(toggleChrome), for: .touchUpInside)
+        expandButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragChrome)))
+        styleChrome(expandButton)
+        [backButton, displayButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
+        buttons.spacing = 12
+        chrome.addArrangedSubview(buttons)
+        chrome.addArrangedSubview(expandButton)
+        chrome.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(chrome)
+        showChrome(collapsed: chromeCollapsed)
+        placeChrome()
         NSLayoutConstraint.activate([
             status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             status.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            chrome.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            chrome.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             kbGuide.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             kbGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             kbGuide.widthAnchor.constraint(equalToConstant: 1),
@@ -146,6 +156,64 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
         releaseAll()
         session.close()
+    }
+
+    // MARK: chrome position
+
+    private let chrome = UIStackView()     // the controls, or (collapsed) one draggable button
+    private let buttons = UIStackView()
+    private let expandButton = UIButton(type: .system)
+    private var cornerConstraints: [NSLayoutConstraint] = []
+
+    /// 0 top left, 1 top right, 2 bottom left, 3 bottom right. Remembered, like collapsing.
+    private var chromeCorner: Int {
+        get { UserDefaults.standard.object(forKey: "chromeCorner") as? Int ?? 1 }
+        set { UserDefaults.standard.set(newValue, forKey: "chromeCorner") }
+    }
+    private var chromeCollapsed: Bool {
+        get { UserDefaults.standard.bool(forKey: "chromeCollapsed") }
+        set { UserDefaults.standard.set(newValue, forKey: "chromeCollapsed") }
+    }
+
+    private func showChrome(collapsed: Bool) {
+        buttons.isHidden = collapsed
+        expandButton.isHidden = !collapsed
+    }
+
+    @objc private func toggleChrome() {
+        chromeCollapsed.toggle()
+        showChrome(collapsed: chromeCollapsed)
+    }
+
+    /// Pins the controls to their corner; bottom corners sit above the keyboard and key bar.
+    private func placeChrome() {
+        NSLayoutConstraint.deactivate(cornerConstraints)
+        let safe = view.safeAreaLayoutGuide, left = chromeCorner % 2 == 0, top = chromeCorner < 2
+        cornerConstraints = [
+            top ? chrome.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12)
+                : chrome.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            left ? chrome.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12)
+                 : chrome.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+        ]
+        NSLayoutConstraint.activate(cornerConstraints)
+    }
+
+    /// Drags the collapsed button; on release it snaps to the nearest corner.
+    @objc private func dragChrome(_ g: UIPanGestureRecognizer) {
+        let t = g.translation(in: view)
+        switch g.state {
+        case .changed:
+            chrome.transform = CGAffineTransform(translationX: t.x, y: t.y)
+        case .ended, .cancelled:
+            let from = chrome.frame // includes the drag
+            chromeCorner = (from.midX < view.bounds.midX ? 0 : 1) + (from.midY < view.bounds.midY ? 0 : 2)
+            chrome.transform = .identity
+            placeChrome()
+            view.layoutIfNeeded()
+            chrome.transform = CGAffineTransform(translationX: from.minX - chrome.frame.minX, y: from.minY - chrome.frame.minY)
+            UIView.animate(withDuration: 0.25) { self.chrome.transform = .identity }
+        default: break
+        }
     }
 
     @objc private func goBack() { navigationController?.popViewController(animated: true) }
@@ -393,6 +461,11 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         view.addGestureRecognizer(wheel)
 
         view.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
+    }
+
+    /// Touches on the controls are for them, not the remote desktop.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool {
+        t.view?.isDescendant(of: chrome) != true
     }
 
     func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool {
