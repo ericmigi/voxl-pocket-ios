@@ -1,7 +1,8 @@
 import UIKit
 
 /// Full-screen remote desktop: video, cursor, touch/pointer/keyboard input.
-final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
+final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate,
+    UIPopoverPresentationControllerDelegate {
     private let session: Session
     private let desk = UIView()            // bounds = desktop pixels, scaled by transform
     private let cursorLayer = CALayer()
@@ -11,6 +12,8 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     private let displayButton = UIButton(type: .system)
     private let densityButton = UIButton(type: .system)
     private let windowButton = UIButton(type: .system)
+    private let volumeButton = UIButton(type: .system)
+    private weak var volumePanel: VolumePanel?
     private var windowScale: Double?
     private var window: UInt64 = 0          // the host window streamed (window mode), 0: the desktop
     private weak var picker: WindowPicker?
@@ -92,6 +95,11 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         windowButton.addTarget(self, action: #selector(showWindows), for: .touchUpInside)
         windowButton.isHidden = true
         styleChrome(windowButton)
+        volumeButton.setImage(UIImage(systemName: "speaker.wave.2"), for: .normal)
+        volumeButton.accessibilityLabel = "Host volume"
+        volumeButton.addTarget(self, action: #selector(showVolume), for: .touchUpInside)
+        volumeButton.isHidden = true
+        styleChrome(volumeButton)
         densityButton.setImage(UIImage(systemName: "textformat.size"), for: .normal)
         densityButton.accessibilityLabel = "Text size"
         densityButton.showsMenuAsPrimaryAction = true
@@ -104,8 +112,12 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         expandButton.addTarget(self, action: #selector(toggleChrome), for: .touchUpInside)
         expandButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragChrome)))
         styleChrome(expandButton)
-        [backButton, windowButton, displayButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
-        buttons.spacing = 12
+        [backButton, windowButton, displayButton, volumeButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
+        // Every button fits a 375-point iPhone in portrait only when packed tighter.
+        // shortcut: 320-point Slide Over still overflows; scroll the row if that matters.
+        let setSpacing = { [buttons] (t: UITraitCollection) in buttons.spacing = t.horizontalSizeClass == .compact ? 4 : 12 }
+        setSpacing(traitCollection)
+        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (vc: Self, _) in setSpacing(vc.traitCollection) }
         chrome.addArrangedSubview(buttons)
         chrome.addArrangedSubview(expandButton)
         chrome.translatesAutoresizingMaskIntoConstraints = false
@@ -314,6 +326,8 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
                       windowScale: Double?, window: UInt64) {
         self.windowScale = windowScale
         windowButton.isHidden = windowScale == nil
+        volumeButton.isHidden = !session.hasVolume
+        if !session.hasVolume { volumePanel?.dismiss(animated: true) }
         windowButton.tintColor = window != 0 ? .systemBlue : .white
         let switched = window != self.window
         if switched || display != self.display { zoom = 1; offset = .zero }
@@ -341,6 +355,24 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     // MARK: window mode
 
     /// Opens the window picker; the list (with thumbnails) arrives as `windows`.
+    @objc private func showVolume() {
+        guard presentedViewController == nil, session.send("vl") else { return }
+        let p = VolumePanel(send: { [weak self] in self?.session.send($0) })
+        p.modalPresentationStyle = .popover
+        p.popoverPresentationController?.sourceView = volumeButton
+        p.popoverPresentationController?.delegate = self
+        volumePanel = p
+        present(p, animated: true)
+    }
+
+    /// The volume popover stays a popover on iPhone too.
+    func adaptivePresentationStyle(for controller: UIPresentationController, traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
+
+    func sessionVolume(level: Int?, muted: Bool) {
+        volumePanel?.show(level: level, muted: muted)
+        volumeButton.setImage(UIImage(systemName: muted || level == 0 ? "speaker.slash" : "speaker.wave.2"), for: .normal)
+    }
+
     @objc private func showWindows() {
         guard session.send("wl") else { return }
         let p = WindowPicker { [weak self] id in
@@ -842,19 +874,88 @@ final class KeyInput: UIView, UIKeyInput {
 final class KeyBarScroll: UIScrollView {
     private let bar: UIToolbar
     private static let minWidth: CGFloat = 1100 // every button shown, no "…" overflow
+    private static let height: CGFloat = 56 // room for the toolbar's capsule buttons
 
     init(_ bar: UIToolbar) {
         self.bar = bar
         super.init(frame: CGRect(x: 0, y: 0, width: 100, height: 44))
-        autoresizingMask = .flexibleWidth
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
         showsHorizontalScrollIndicator = false
+        contentInsetAdjustmentBehavior = .never
         addSubview(bar)
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    // With a hardware keyboard the bar sits at the screen's bottom edge: it grows by the
+    // home indicator's inset so its buttons stay above it.
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: KeyBarScroll.height + safeAreaInsets.bottom)
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        bar.frame = CGRect(x: 0, y: 0, width: max(bounds.width, KeyBarScroll.minWidth), height: bounds.height)
-        contentSize = bar.frame.size
+        // Clear of the notch and rounded corners in landscape.
+        let s = safeAreaInsets
+        bar.frame = CGRect(x: s.left, y: 0, width: max(bounds.width - s.left - s.right, KeyBarScroll.minWidth), height: KeyBarScroll.height)
+        contentSize = CGSize(width: bar.frame.maxX + s.right, height: KeyBarScroll.height)
+    }
+}
+
+/// The host's speaker: a volume slider and a mute button, in a popover.
+final class VolumePanel: UIViewController {
+    private let send: (String) -> Void
+    private let slider = UISlider()
+    private let mute = UIButton(type: .system)
+    private var muted = false
+
+    init(send: @escaping (String) -> Void) {
+        self.send = send
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: 320, height: 64)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        slider.minimumValue = 0
+        slider.maximumValue = 100
+        slider.isEnabled = false
+        slider.isContinuous = false // one request when the finger lifts
+        slider.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.send("vs,\(Int(self.slider.value.rounded()))")
+        }, for: .valueChanged)
+        slider.accessibilityLabel = "Host volume"
+        mute.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.send("vm,\(self.muted ? 0 : 1)")
+        }, for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [mute, slider])
+        row.spacing = 12
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            row.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            mute.widthAnchor.constraint(equalToConstant: 44),
+        ])
+        show(level: nil, muted: false)
+    }
+
+    func show(level: Int?, muted: Bool) {
+        self.muted = muted
+        mute.setImage(UIImage(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill"), for: .normal)
+        mute.accessibilityLabel = muted ? "Unmute host" : "Mute host"
+        mute.isEnabled = level != nil
+        slider.isEnabled = level != nil
+        if let level, !slider.isTracking { slider.value = Float(level) }
     }
 }

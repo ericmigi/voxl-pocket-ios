@@ -116,6 +116,8 @@ protocol SessionDelegate: AnyObject {
                       windowScale: Double?, window: UInt64)
     /// The host's windows, answering `wl`.
     func sessionWindows(_ list: [RemoteWindow], current: UInt64)
+    /// The host speaker's volume (0-100, nil: it has none), answering `vl`/`vs`/`vm`.
+    func sessionVolume(level: Int?, muted: Bool)
     func sessionCursor(_ image: CGImage?, hotspot: CGPoint)
     func sessionState(_ text: String?)
     /// The host refused the saved password, which is now forgotten.
@@ -128,6 +130,8 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
     weak var delegate: SessionDelegate?
     let host: Host
     private(set) var connected = false
+    /// The host can report and set its speaker volume (`volume` in the hello).
+    private(set) var hasVolume = false
     /// This connection got its hello (a `close` before it means the host turned us away).
     private var greeted = false
     private var task: URLSessionWebSocketTask?
@@ -280,6 +284,7 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
               let type = j["t"] as? String else { return }
         switch type {
         case "hello":
+            let first = !greeted // the host sends a new hello after every resize
             greeted = true
             let w = j["w"] as? Int ?? 0, h = j["h"] as? Int ?? 0
             let bands = (j["stripes"] as? [[Int]]) ?? [[0, h]]
@@ -291,12 +296,17 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
             let displays = (ds?["available"] as? [[String: Any]] ?? []).compactMap { d in
                 (d["id"] as? Int).map { RemoteDisplay(id: $0, name: d["name"] as? String ?? "Display") }
             }
+            hasVolume = j["volume"] as? Bool ?? false
+            // The host's speaker stays muted while we're connected; the host puts it back after.
+            if first, hasVolume { send("sm"); send("vl") }
             delegate?.sessionState(nil)
             delegate?.sessionHello(width: w, height: h, stripes: stripes, resizeScale: scale,
                                    displays: displays, display: ds?["selected"] as? Int ?? 0,
                                    windowScale: (j["windows"] as? [String: Any])?["scale"] as? Double,
                                    window: (j["window"] as? NSNumber)?.uint64Value ?? 0)
             sendPasteboard() // anything copied on the iPad while disconnected
+        case "volume":
+            delegate?.sessionVolume(level: j["level"] as? Int, muted: j["muted"] as? Bool ?? false)
         case "windows":
             let list = (j["list"] as? [[String: Any]] ?? []).compactMap { w -> RemoteWindow? in
                 guard let id = (w["id"] as? NSNumber)?.uint64Value else { return nil }
