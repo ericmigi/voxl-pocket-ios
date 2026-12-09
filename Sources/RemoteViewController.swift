@@ -13,6 +13,7 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     private let densityButton = UIButton(type: .system)
     private let windowButton = UIButton(type: .system)
     private let volumeButton = UIButton(type: .system)
+    private let overviewButton = UIButton(type: .system)
     private weak var volumePanel: VolumePanel?
     private var windowScale: Double?
     private var window: UInt64 = 0          // the host window streamed (window mode), 0: the desktop
@@ -95,6 +96,11 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         windowButton.addTarget(self, action: #selector(showWindows), for: .touchUpInside)
         windowButton.isHidden = true
         styleChrome(windowButton)
+        overviewButton.setImage(UIImage(systemName: "rectangle.3.group"), for: .normal)
+        overviewButton.accessibilityLabel = "Mission Control"
+        overviewButton.addTarget(self, action: #selector(showOverview), for: .touchUpInside)
+        overviewButton.isHidden = true
+        styleChrome(overviewButton)
         volumeButton.setImage(UIImage(systemName: "speaker.wave.2"), for: .normal)
         volumeButton.accessibilityLabel = "Host volume"
         volumeButton.addTarget(self, action: #selector(showVolume), for: .touchUpInside)
@@ -112,13 +118,25 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         expandButton.addTarget(self, action: #selector(toggleChrome), for: .touchUpInside)
         expandButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragChrome)))
         styleChrome(expandButton)
-        [backButton, windowButton, displayButton, volumeButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
-        // Every button fits a 375-point iPhone in portrait only when packed tighter.
-        // shortcut: 320-point Slide Over still overflows; scroll the row if that matters.
+        [backButton, overviewButton, windowButton, displayButton, volumeButton, densityButton, kbButton, modeButton, collapseButton].forEach(buttons.addArrangedSubview)
+        // Packed tighter on iPhone; where even that doesn't fit, the row scrolls sideways.
         let setSpacing = { [buttons] (t: UITraitCollection) in buttons.spacing = t.horizontalSizeClass == .compact ? 4 : 12 }
         setSpacing(traitCollection)
         registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (vc: Self, _) in setSpacing(vc.traitCollection) }
-        chrome.addArrangedSubview(buttons)
+        buttonScroll.showsHorizontalScrollIndicator = false
+        buttonScroll.addSubview(buttons)
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        let fit = buttonScroll.frameLayoutGuide.widthAnchor.constraint(equalTo: buttons.widthAnchor)
+        fit.priority = .defaultHigh // narrower when the screen is
+        NSLayoutConstraint.activate([
+            buttons.leadingAnchor.constraint(equalTo: buttonScroll.contentLayoutGuide.leadingAnchor),
+            buttons.trailingAnchor.constraint(equalTo: buttonScroll.contentLayoutGuide.trailingAnchor),
+            buttons.topAnchor.constraint(equalTo: buttonScroll.contentLayoutGuide.topAnchor),
+            buttons.bottomAnchor.constraint(equalTo: buttonScroll.contentLayoutGuide.bottomAnchor),
+            buttons.heightAnchor.constraint(equalTo: buttonScroll.frameLayoutGuide.heightAnchor),
+            fit,
+        ])
+        chrome.addArrangedSubview(buttonScroll)
         chrome.addArrangedSubview(expandButton)
         chrome.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(chrome)
@@ -183,6 +201,7 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
 
     private let chrome = UIStackView()     // the controls, or (collapsed) one draggable button
     private let buttons = UIStackView()
+    private let buttonScroll = UIScrollView()
     private let expandButton = UIButton(type: .system)
     private var cornerConstraints: [NSLayoutConstraint] = []
 
@@ -197,7 +216,7 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     }
 
     private func showChrome(collapsed: Bool) {
-        buttons.isHidden = collapsed
+        buttonScroll.isHidden = collapsed
         expandButton.isHidden = !collapsed
     }
 
@@ -327,6 +346,7 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
         self.windowScale = windowScale
         windowButton.isHidden = windowScale == nil
         volumeButton.isHidden = !session.hasVolume
+        overviewButton.isHidden = !session.hasOverview
         if !session.hasVolume { volumePanel?.dismiss(animated: true) }
         windowButton.tintColor = window != 0 ? .systemBlue : .white
         let switched = window != self.window
@@ -355,6 +375,16 @@ final class RemoteViewController: UIViewController, SessionDelegate, UIGestureRe
     // MARK: window mode
 
     /// Opens the window picker; the list (with thumbnails) arrives as `windows`.
+    /// Mission Control covers the whole display, so a streamed window goes back to the
+    /// desktop first. Tapping again closes it.
+    @objc private func showOverview() {
+        if window != 0 {
+            guard session.send("wn,0") else { return }
+            resizeTimer?.invalidate() // sized for the window; the desktop's hello asks again
+        }
+        session.send("mc")
+    }
+
     @objc private func showVolume() {
         guard presentedViewController == nil, session.send("vl") else { return }
         let p = VolumePanel(send: { [weak self] in self?.session.send($0) })

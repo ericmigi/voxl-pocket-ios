@@ -132,6 +132,8 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
     private(set) var connected = false
     /// The host can report and set its speaker volume (`volume` in the hello).
     private(set) var hasVolume = false
+    /// The host can show Mission Control (`overview` in the hello).
+    private(set) var hasOverview = false
     /// This connection got its hello (a `close` before it means the host turned us away).
     private var greeted = false
     private var task: URLSessionWebSocketTask?
@@ -297,6 +299,7 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
                 (d["id"] as? Int).map { RemoteDisplay(id: $0, name: d["name"] as? String ?? "Display") }
             }
             hasVolume = j["volume"] as? Bool ?? false
+            hasOverview = j["overview"] as? Bool ?? false
             // The host's speaker stays muted while we're connected; the host puts it back after.
             if first, hasVolume { send("sm"); send("vl") }
             delegate?.sessionState(nil)
