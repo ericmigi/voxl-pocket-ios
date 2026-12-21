@@ -1,5 +1,42 @@
 import AVFoundation
+#if canImport(UIKit)
 import UIKit
+typealias PlatformImage = UIImage
+#else
+import AppKit
+typealias PlatformImage = NSImage
+#endif
+
+/// The system pasteboard, for both platforms. macOS posts no change notification, so it's
+/// read on activation and before a paste instead.
+enum Clipboard {
+    #if canImport(UIKit)
+    static var changeCount: Int { UIPasteboard.general.changeCount }
+    static var string: String? { UIPasteboard.general.hasStrings ? UIPasteboard.general.string : nil }
+    static var png: Data? { UIPasteboard.general.hasImages ? UIPasteboard.general.image?.pngData() : nil }
+    static func set(string: String) { UIPasteboard.general.string = string }
+    static func set(image: PlatformImage) { UIPasteboard.general.image = image }
+    static let notifications = [UIPasteboard.changedNotification, UIApplication.didBecomeActiveNotification]
+    #else
+    static var changeCount: Int { NSPasteboard.general.changeCount }
+    static var string: String? { NSPasteboard.general.string(forType: .string) }
+    static var png: Data? {
+        let pb = NSPasteboard.general
+        if let d = pb.data(forType: .png) { return d }
+        guard let tiff = pb.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+    static func set(string: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(string, forType: .string)
+    }
+    static func set(image: PlatformImage) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+    }
+    static let notifications = [NSApplication.didBecomeActiveNotification]
+    #endif
+}
 
 /// One horizontal band of the desktop with its own H.264 stream (port of web/src/worker.ts).
 final class Stripe {
@@ -106,7 +143,7 @@ struct RemoteWindow {
     let id: UInt64
     let app: String
     let title: String
-    let thumb: UIImage?
+    let thumb: PlatformImage?
 }
 
 protocol SessionDelegate: AnyObject {
@@ -128,6 +165,8 @@ protocol SessionDelegate: AnyObject {
 // ponytail: decoding runs on the main queue; move to a serial queue if the UI stutters at 60fps.
 final class Session: NSObject, URLSessionWebSocketDelegate {
     weak var delegate: SessionDelegate?
+    /// Set to hear the host's sound: each 10 ms Opus packet (48 kHz stereo).
+    var audio: ((Data) -> Void)?
     let host: Host
     private(set) var connected = false
     /// The host can report and set its speaker volume (`volume` in the hello).
@@ -150,11 +189,11 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
     private var pasteSeen: Int {
         get {
             let d = UserDefaults.standard
-            return d.string(forKey: "pasteBoot") == Session.boot ? d.integer(forKey: "pasteSynced") : -1
+            return d.string(forKey: "pasteBoot:" + host.url) == Session.boot ? d.integer(forKey: "pasteSynced:" + host.url) : -1
         }
         set {
-            UserDefaults.standard.set(Session.boot, forKey: "pasteBoot")
-            UserDefaults.standard.set(newValue, forKey: "pasteSynced")
+            UserDefaults.standard.set(Session.boot, forKey: "pasteBoot:" + host.url)
+            UserDefaults.standard.set(newValue, forKey: "pasteSynced:" + host.url)
         }
     }
 
@@ -169,7 +208,7 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
         self.host = host
         super.init()
         let nc = NotificationCenter.default
-        for name in [UIPasteboard.changedNotification, UIApplication.didBecomeActiveNotification] {
+        for name in Clipboard.notifications {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.sendPasteboard()
             })
@@ -179,13 +218,12 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
     /// Sends the iPad's pasteboard to the host if it changed since we last synced. Only
     /// then is it read, so iOS asks for paste permission only when there is something new.
     func sendPasteboard() {
-        let pb = UIPasteboard.general
-        let gen = pb.changeCount
+        let gen = Clipboard.changeCount
         guard connected, let task, gen != pasteSeen else { return }
         let msg: URLSessionWebSocketTask.Message
-        if pb.hasStrings, let s = pb.string, !s.isEmpty {
+        if let s = Clipboard.string, !s.isEmpty {
             msg = .string("c,\(s)")
-        } else if pb.hasImages, let png = pb.image?.pngData(), png.count < 15 << 20 {
+        } else if let png = Clipboard.png, png.count < 15 << 20 {
             msg = .data(Data([0x11]) + png)
         } else {
             return
@@ -274,7 +312,7 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
         guard t === task else { return }
         connected = true
         send("v,1")
-        send("au,0")
+        send(audio == nil ? "au,0" : "au,1")
     }
 
     func urlSession(_ s: URLSession, webSocketTask t: URLSessionWebSocketTask, didCloseWith code: URLSessionWebSocketTask.CloseCode, reason: Data?) {
@@ -315,7 +353,7 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
                 guard let id = (w["id"] as? NSNumber)?.uint64Value else { return nil }
                 // "data:image/png;base64,..."
                 let thumb = (w["thumb"] as? String)?.split(separator: ",", maxSplits: 1).last
-                    .flatMap { Data(base64Encoded: String($0)) }.flatMap(UIImage.init(data:))
+                    .flatMap { Data(base64Encoded: String($0)) }.flatMap(PlatformImage.init(data:))
                 return RemoteWindow(id: id, app: w["app"] as? String ?? "", title: w["title"] as? String ?? "", thumb: thumb)
             }
             delegate?.sessionWindows(list, current: (j["window"] as? NSNumber)?.uint64Value ?? 0)
@@ -323,8 +361,8 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
             if let v = j["s"] { send("po,\(v)") }
         case "clip":
             if let d = j["d"] as? String {
-                UIPasteboard.general.string = d
-                pasteSeen = UIPasteboard.general.changeCount
+                Clipboard.set(string: d)
+                pasteSeen = Clipboard.changeCount
             }
         case "close":
             // The host switched display: connect again for its new geometry. Before the
@@ -356,10 +394,12 @@ final class Session: NSObject, URLSessionWebSocketDelegate {
             // A frame is acked once every stripe part arrived, decoded or not (same as the web worker).
             let left = (pending[frame] ?? parts) - 1
             if left <= 0 { pending[frame] = nil; send("a,\(frame)") } else { pending[frame] = left }
-        } else if kind == 0x04, d.count > 1, let img = UIImage(data: d.dropFirst()) {
+        } else if kind == 0x02, d.count > 1 {
+            audio?(d.dropFirst()) // one 10 ms Opus packet of the host's sound
+        } else if kind == 0x04, d.count > 1, let img = PlatformImage(data: d.dropFirst()) {
             // Image copied on the host.
-            UIPasteboard.general.image = img
-            pasteSeen = UIPasteboard.general.changeCount
+            Clipboard.set(image: img)
+            pasteSeen = Clipboard.changeCount
         } else if kind == 0x03, d.count >= 14 {
             let u16 = { (o: Int) in Int(b[o]) << 8 | Int(b[o + 1]) }
             let w = u16(2), h = u16(4)
