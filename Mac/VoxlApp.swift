@@ -325,7 +325,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Toggle("Send system shortcuts to the host (⌘Tab, ⌘Space, ⌃←/→)", isOn: $systemKeys)
+            Toggle("Send system shortcuts to the host (⌘Space, ⌃←/→, ⌃⌥ and the rest)", isOn: $systemKeys)
                 .onChange(of: systemKeys) { KeyCapture.systemKeysWanted = systemKeys; running = KeyCapture.shared.tapRunning }
             if systemKeys && !running {
                 Text("Needs Accessibility: allow Voxl in System Settings › Privacy & Security › Accessibility.")
@@ -335,7 +335,7 @@ struct SettingsView: View {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
                 }
             }
-            Text("Every other key, ⌘Q and ⌘W included, always goes to the host while its window is focused. Voxl's own shortcuts use ⌃⌘.")
+            Text("Every other key, ⌘Q and ⌘W included, always goes to the host while its window is focused. ⌘Tab stays this Mac's: ⌃⌘Tab is the host's ⌘Tab (keep ⌃⌘ held and Tab again to move on; with Accessibility, ⌘ alone is enough). Voxl's own shortcuts use ⌃⌘.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)

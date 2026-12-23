@@ -12,6 +12,10 @@ final class RemoteView: NSView {
     private var scrollAcc = CGPoint.zero
     private var heldKeys: [UInt16: Int] = [:]
     private var heldButtons = Set<Int>()
+    /// ⌃⌘Tab is pressing the host's ⌘ (its app switcher) until ⌘ comes up here.
+    private var switcherCmd = false
+    /// This Mac's own ⌘Tab switcher is up: its keys, and the ⌘ release, are macOS's.
+    private var localSwitcher = false
     private var hostCursor: NSCursor = .arrow
     private var cursorSource: (CGImage, CGPoint)?
     private var cursorFit: CGFloat = 0
@@ -173,14 +177,24 @@ final class RemoteView: NSView {
 
     // MARK: keyboard
 
-    /// Every key goes to the host, Cmd shortcuts too, except Ctrl+Cmd ones: those are
-    /// Voxl's own menu shortcuts. Returns false to let AppKit have the event.
+    /// Every key goes to the host, Cmd shortcuts too, except ⌘Tab (this Mac's app
+    /// switcher) and ⌃⌘ ones: those are Voxl's own, ⌃⌘Tab being the host's ⌘Tab.
+    /// Returns false to let AppKit (or macOS) have the event.
     func handleKey(_ e: NSEvent) -> Bool {
         guard window?.isKeyWindow == true, window?.firstResponder === self, controller?.connected == true else { return false }
         let local = e.modifierFlags.contains([.control, .command])
+        // Any event without ⌘ ends both switchers, so a missed ⌘ release can't leave it held.
+        if !e.modifierFlags.contains(.command) {
+            localSwitcher = false
+            if switcherCmd { key(0xffeb, false); switcherCmd = false }
+        }
+        if localSwitcher { return false }
         switch e.type {
         case .keyDown:
+            if local || switcherCmd, e.keyCode == 48 { hostSwitcher(back: e.modifierFlags.contains(.shift)); return true }
             if local { releaseAll(); return false }
+            // ⌘Tab stays this Mac's; leaving the app lets go of the host's ⌘.
+            if e.keyCode == 48, e.modifierFlags.contains(.command) { releaseAll(); localSwitcher = true; return false }
             // A repeat sends what the first press did, so down and up always match; one
             // whose press we didn't send (held across a release) is dropped.
             let sym: Int
@@ -204,7 +218,7 @@ final class RemoteView: NSView {
             if sym == 0xffe5 { key(sym, true); key(sym, false); return true } // Caps Lock toggles
             if down {
                 // Ctrl+Cmd starts one of Voxl's shortcuts: the host gets neither key.
-                if local { releaseAll(); return false }
+                if local { if !switcherCmd { releaseAll() }; return false }
                 heldKeys[e.keyCode] = sym
                 key(sym, true)
             } else {
@@ -218,16 +232,31 @@ final class RemoteView: NSView {
 
     private func key(_ sym: Int, _ down: Bool) { send("k,\(sym),\(down ? 1 : 0)") }
 
+    /// ⌃⌘Tab: the host's ⌘ goes down and stays while ⌘ is held here, so each Tab moves
+    /// along the host's app switcher (⇧ goes back) and letting go picks the app.
+    private func hostSwitcher(back: Bool) {
+        if !switcherCmd { key(0xffeb, true); switcherCmd = true }
+        // ⇧ already held on the host stays as it is.
+        let shift = back && !heldKeys.values.contains(where: { $0 == 0xffe1 || $0 == 0xffe2 })
+        if shift { key(0xffe1, true) }
+        key(0xff09, true); key(0xff09, false)
+        if shift { key(0xffe1, false) }
+    }
+
     /// Forgets what's held without telling the host (the connection dropped; the host
     /// lets go by itself).
     func forgetHeld() {
+        switcherCmd = false
+        localSwitcher = false
         heldKeys.removeAll()
         heldButtons.removeAll()
     }
 
     /// Lets go of everything on the host (focus left, so the ups won't come).
     func releaseAll() {
-        guard !heldKeys.isEmpty || !heldButtons.isEmpty else { return }
+        localSwitcher = false
+        guard !heldKeys.isEmpty || !heldButtons.isEmpty || switcherCmd else { return }
+        switcherCmd = false
         heldKeys.removeAll()
         heldButtons.removeAll()
         send("r")

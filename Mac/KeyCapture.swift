@@ -2,9 +2,9 @@ import AppKit
 import ApplicationServices
 
 /// Gets keys to the focused RemoteView. A local monitor takes them before the menus do
-/// (so Cmd+Q, Cmd+W and friends reach the host); an event tap, when the user turns it on
-/// and grants Accessibility, also takes the ones macOS keeps for itself (Cmd+Tab,
-/// Cmd+Space, Ctrl+arrows), but only while a remote window is focused.
+/// (so Cmd+Q, Cmd+W and friends reach the host); an event tap, once Accessibility is
+/// granted, also takes the ones macOS keeps for itself (Cmd+Space, Ctrl+arrows, all but
+/// Cmd+Tab), but only while a remote window is focused.
 final class KeyCapture {
     static let shared = KeyCapture()
     private var views = NSHashTable<RemoteView>.weakObjects()
@@ -47,7 +47,14 @@ final class KeyCapture {
         updateTap(prompt: false)
     }
 
-    func register(_ v: RemoteView) { views.add(v) }
+    private var asked = false
+
+    /// The first remote window asks for Accessibility (once a launch), which the
+    /// system shortcuts need; without it only ⌘Tab, ⌘Space and ⌃arrows stay local.
+    func register(_ v: RemoteView) {
+        views.add(v)
+        if !asked, KeyCapture.systemKeysWanted, !tapRunning { asked = true; updateTap(prompt: true) }
+    }
 
     private var focused: RemoteView? {
         guard NSApp.isActive, !menuOpen, let w = NSApp.keyWindow, w.attachedSheet == nil else { return nil }
@@ -83,6 +90,7 @@ final class KeyCapture {
     private func tapped(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            views.allObjects.forEach { $0.releaseAll() } // releases may have gone by unseen
             return Unmanaged.passUnretained(event)
         }
         guard let v = focused, let e = NSEvent(cgEvent: event), v.handleKey(e) else {
